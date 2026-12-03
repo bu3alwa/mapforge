@@ -1,3 +1,4 @@
+import { ROOM_SHAPES, RoomShape, addShapePath, shapeMask } from './shapes';
 import './style.css';
 import { MAX_ELEV, MIN_ELEV, MapData, MapObject, PALETTE_ORDER, Rect, T, TERRAIN, clampRect, objectBounds } from './map';
 import { CHUNK, ChunkCache, compareObjects } from './render';
@@ -24,6 +25,10 @@ const state = {
   objColor: null as string | null,
   stampRot: 0,
   roomWalls: false,
+  roomShape: ((): RoomShape => {
+    try { const v = localStorage.getItem('mapforge.roomShape'); if (ROOM_SHAPES.some((sh) => sh.id === v)) return v as RoomShape; } catch { /* ignore */ }
+    return 'rect';
+  })(),
   scatterDensity: 0.5,
   labelSize: 1.5,
   labelColor: '#f4ead2',
@@ -200,9 +205,24 @@ function dashedRect(r: Rect, px: number, color: string, fill?: string) {
 
 function drawOverlays(px: number) {
   if (state.area) dashedRect(state.area, px, '#d9a441', 'rgba(217,164,65,0.08)');
-  if (drag?.kind === 'rect' || drag?.kind === 'area') {
+  if (drag?.kind === 'rect') {
+    const r = roomRect(drag);
+    const mask = shapeMask(state.roomShape, r);
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (mask[y * r.w + x]) ctx.fillRect(r.x + x, r.y + y, 1, 1);
+    ctx.beginPath();
+    addShapePath(ctx, state.roomShape, r);
+    ctx.lineWidth = 2 * px; ctx.setLineDash([6 * px, 4 * px]);
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.stroke();
+    ctx.lineDashOffset = 5 * px; ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    ctx.fillStyle = '#fff';
+    ctx.font = `${12 * px}px system-ui`;
+    const round = state.roomShape === 'ellipse' && r.w === r.h;
+    ctx.fillText(round ? `${r.w} across  (${r.w * 5} ft circle)` : `${r.w} × ${r.h}  (${r.w * 5} × ${r.h * 5} ft)`, r.x, r.y - 6 * px);
+  } else if (drag?.kind === 'area') {
     const r = rectFromDrag(drag.start, drag.cur);
-    dashedRect(r, px, '#ffffff', drag.kind === 'rect' ? 'rgba(255,255,255,0.12)' : 'rgba(217,164,65,0.12)');
+    dashedRect(r, px, '#ffffff', 'rgba(217,164,65,0.12)');
     ctx.fillStyle = '#fff';
     ctx.font = `${12 * px}px system-ui`;
     ctx.fillText(`${r.w} × ${r.h}  (${r.w * 5} × ${r.h * 5} ft)`, r.x, r.y - 6 * px);
@@ -413,6 +433,32 @@ function fillRect(r: Rect, t: T, walls: boolean) {
   changed(r);
 }
 
+/** Fill the tiles a room shape covers; with walls on, its edge tiles become stone wall. */
+function fillShape(r: Rect, shape: RoomShape, t: T, walls: boolean) {
+  const mask = shapeMask(shape, r);
+  const at = (x: number, y: number) => x >= 0 && y >= 0 && x < r.w && y < r.h && mask[y * r.w + x] === 1;
+  const wallsOn = walls && r.w > 2 && r.h > 2;
+  for (let y = 0; y < r.h; y++)
+    for (let x = 0; x < r.w; x++) {
+      if (!at(x, y)) continue;
+      const edge = !at(x - 1, y) || !at(x + 1, y) || !at(x, y - 1) || !at(x, y + 1);
+      map.set(r.x + x, r.y + y, wallsOn && edge ? T.Wall : t);
+    }
+  changed(clampRect(r, map));
+}
+
+/** The room tool's rectangle: Shift keeps it square (perfect circles), Alt draws out from the centre. */
+function roomRect(d: { start: { x: number; y: number }; cur: { x: number; y: number }; alt?: boolean }): Rect {
+  const sx = Math.floor(d.start.x), sy = Math.floor(d.start.y);
+  let dx = Math.floor(d.cur.x) - sx, dy = Math.floor(d.cur.y) - sy;
+  if (shiftHeld) {
+    const n = Math.max(Math.abs(dx), Math.abs(dy));
+    dx = (dx < 0 ? -1 : 1) * n; dy = (dy < 0 ? -1 : 1) * n;
+  }
+  if (d.alt) return { x: sx - Math.abs(dx), y: sy - Math.abs(dy), w: 2 * Math.abs(dx) + 1, h: 2 * Math.abs(dy) + 1 };
+  return { x: Math.min(sx, sx + dx), y: Math.min(sy, sy + dy), w: Math.abs(dx) + 1, h: Math.abs(dy) + 1 };
+}
+
 function floodFill(x: number, y: number, t: T) {
   if (hexMode()) { floodFillHex(x, y, t); return; }
   x = Math.floor(x); y = Math.floor(y);
@@ -517,7 +563,7 @@ type Drag =
   | { kind: 'erase'; last: { x: number; y: number } }
   | { kind: 'height'; last: { x: number; y: number } }
   | { kind: 'scatter'; last: { x: number; y: number } }
-  | { kind: 'rect' | 'area'; start: { x: number; y: number }; cur: { x: number; y: number } }
+  | { kind: 'rect' | 'area'; start: { x: number; y: number }; cur: { x: number; y: number }; alt?: boolean }
   | { kind: 'move'; obj: MapObject; start: { x: number; y: number }; orig: { x: number; y: number }; pushed: boolean };
 let drag: Drag | null = null;
 let spaceDown = false;
@@ -556,7 +602,7 @@ canvas.addEventListener('pointerdown', (e) => {
       break;
     case 'rect':
     case 'area':
-      drag = { kind: state.tool, start: w, cur: w };
+      drag = { kind: state.tool, start: w, cur: w, alt: e.altKey };
       break;
     case 'fill':
       history.push(map);
@@ -620,6 +666,7 @@ canvas.addEventListener('pointermove', (e) => {
       case 'rect':
       case 'area':
         drag.cur = w;
+        drag.alt = e.altKey;
         break;
       case 'move': {
         const o = drag.obj;
@@ -648,8 +695,8 @@ canvas.addEventListener('pointermove', (e) => {
 function endDrag() {
   if (!drag) return;
   if (drag.kind === 'rect') {
-    const r = rectFromDrag(drag.start, drag.cur);
-    if (r.w > 0 && r.h > 0) { history.push(map); fillRect(r, state.terrain, state.roomWalls); }
+    const r = roomRect(drag);
+    if (r.w > 0 && r.h > 0) { history.push(map); fillShape(r, state.roomShape, state.terrain, state.roomWalls); }
   } else if (drag.kind === 'area') {
     const r = rectFromDrag(drag.start, drag.cur);
     state.area = r.w > 1 && r.h > 1 ? r : null;
@@ -683,7 +730,7 @@ const TOOL_KEYS: Record<string, ToolId> = { v: 'select', b: 'paint', m: 'rect', 
 const trackShift = (e: KeyboardEvent | PointerEvent) => {
   if (e.shiftKey === shiftHeld) return;
   shiftHeld = e.shiftKey;
-  if (state.tool === 'stamp') requestRender();
+  if (state.tool === 'stamp' || drag?.kind === 'rect') requestRender();
 };
 window.addEventListener('keydown', trackShift, true);
 window.addEventListener('keyup', trackShift, true);
@@ -735,6 +782,11 @@ window.addEventListener('keydown', (e) => {
   if (e.shiftKey && k === 'g') { toggleGrid(); return; }
   if (k === 'n') { toggleSnap(); return; }
   if (k === 'f') { fitView(); return; }
+  if (k === 'm' && state.tool === 'rect') {
+    const i = ROOM_SHAPES.findIndex((sh) => sh.id === state.roomShape);
+    setRoomShape(ROOM_SHAPES[(i + 1) % ROOM_SHAPES.length].id);
+    return;
+  }
   if (TOOL_KEYS[k]) setTool(TOOL_KEYS[k]);
 });
 window.addEventListener('keyup', (e) => {
@@ -804,7 +856,7 @@ const ICONS: Record<ToolId, string> = {
 const TOOLS: { id: ToolId; name: string; key: string }[] = [
   { id: 'select', name: 'Select & move', key: 'V' },
   { id: 'paint', name: 'Terrain brush', key: 'B' },
-  { id: 'rect', name: 'Room / rectangle', key: 'M' },
+  { id: 'rect', name: 'Room / shape', key: 'M' },
   { id: 'fill', name: 'Fill', key: 'G' },
   { id: 'height', name: 'Height brush (raise / lower ground)', key: 'E' },
   { id: 'stamp', name: 'Place object', key: 'O' },
@@ -877,6 +929,32 @@ function checkbox(label: string, value: boolean, onChange: (v: boolean) => void)
   return wrap;
 }
 
+function setRoomShape(shape: RoomShape) {
+  state.roomShape = shape;
+  try { localStorage.setItem('mapforge.roomShape', shape); } catch { /* ignore */ }
+  if (state.tool === 'rect') renderToolOptions();
+  requestRender();
+}
+
+function shapePicker() {
+  const wrap = document.createElement('div');
+  wrap.className = 'shape-picker';
+  wrap.setAttribute('role', 'radiogroup');
+  wrap.setAttribute('aria-label', 'Room shape');
+  for (const sh of ROOM_SHAPES) {
+    const b = document.createElement('button');
+    b.className = 'shape-btn' + (sh.id === state.roomShape ? ' active' : '');
+    b.title = sh.name;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(sh.id === state.roomShape));
+    b.setAttribute('aria-label', sh.name);
+    b.innerHTML = `<svg viewBox="0 0 24 24">${sh.icon}</svg>`;
+    b.onclick = () => setRoomShape(sh.id);
+    wrap.appendChild(b);
+  }
+  return wrap;
+}
+
 function hint(html: string) {
   const p = document.createElement('p');
   p.className = 'hint';
@@ -910,8 +988,9 @@ function renderToolOptions() {
       break;
     case 'rect':
       form.append(
+        shapePicker(),
         checkbox('Surround with stone walls', state.roomWalls, (v) => (state.roomWalls = v)),
-        hint(`Drag to draw a room of <b>${TERRAIN[state.terrain].name}</b>. On solid rock, walls are drawn automatically. Turn on walls for buildings in the open.`),
+        hint(`Drag to draw a ${ROOM_SHAPES.find((sh) => sh.id === state.roomShape)!.name.toLowerCase()} of <b>${TERRAIN[state.terrain].name}</b>. Hold <kbd>Shift</kbd> for equal sides (a perfect circle), <kbd>Alt</kbd> to draw out from the centre. <kbd>M</kbd> cycles shapes. On solid rock, walls are drawn automatically.`),
       );
       break;
     case 'fill':

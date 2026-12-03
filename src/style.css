@@ -158,3 +158,10 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
   .panel { border-left: 0; border-top: 1px solid var(--border); }
   .toolbar button { width: 34px; height: 34px; }
 }
+
+.shape-picker { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.shape-btn { aspect-ratio: 1.3; padding: 4px; border-radius: 6px; background: #3a352c; border: 2px solid transparent; display: grid; place-items: center; }
+.shape-btn svg { width: 24px; height: 24px; fill: rgba(217,164,65,0.18); stroke: var(--text); stroke-width: 1.6; stroke-linejoin: round; }
+.shape-btn:hover { border-color: #8a7a55; }
+.shape-btn.active { border-color: var(--accent); }
+.shape-btn.active svg { stroke: var(--accent); }
